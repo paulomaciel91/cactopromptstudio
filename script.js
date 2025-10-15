@@ -1,9 +1,10 @@
-// Editor de Prompt: carregar e salvar prompts + criar agente
-import { API_BASE_URL, ENDPOINT_PROMPT_CARREGAR, ENDPOINT_PROMPT_SALVAR, ENDPOINT_CRIAR_AGENTE } from './config.js';
+// Editor de Prompt: carregar e salvar prompts + criar agente + buscar agentes
+import { API_BASE_URL, ENDPOINT_PROMPT_CARREGAR, ENDPOINT_PROMPT_SALVAR, ENDPOINT_CRIAR_AGENTE, ENDPOINT_AGENTES_CARREGAR, ENDPOINT_PROMPT_ATIVAR } from './config.js';
 
 const els = {
   // editor
   prompt: document.getElementById('promptInput'),
+  promptLineCount: document.getElementById('promptLineCount'),
   status: document.getElementById('status'),
   // header
   btnCopiar: document.getElementById('btnCopiar'),
@@ -18,6 +19,8 @@ const els = {
   btnCarregarPrompt: document.getElementById('btnCarregarPrompt'),
   // salvar
   btnSalvarPrompt: document.getElementById('btnSalvarPromptMain') || document.getElementById('btnSalvarPrompt'),
+  btnSalvarComoNovo: document.getElementById('btnSalvarComoNovo'),
+  btnBuscarPrompts: document.getElementById('btnBuscarPrompts'),
   chkAtivo: document.getElementById('chkAtivo'),
   // criar agente (modal)
   btnAbrirCriarAgente: document.getElementById('btnAbrirCriarAgente'),
@@ -30,6 +33,18 @@ const els = {
   novoAtivo: document.getElementById('novoAtivo'),
   novoPreview: document.getElementById('novoPreview'),
   btnCriarAgenteConfirm: document.getElementById('btnCriarAgenteConfirm'),
+  // selecionar/buscar agentes (modal)
+  modalAgente: document.getElementById('modalAgente'),
+  fecharModalAgente: document.getElementById('fecharModalAgente'),
+  agenteFluxo: document.getElementById('agenteFluxo'),
+  agenteBase: document.getElementById('agenteBase'),
+  // agenteVersao removido do modal de busca
+  agenteAtivoOnly: document.getElementById('agenteAtivoOnly'),
+  btnBuscarAgente: document.getElementById('btnBuscarAgente'),
+  agenteResultados: document.getElementById('agenteResultados'),
+  btnConfirmarAgente: document.getElementById('btnConfirmarAgente'),
+  promptAtivoStatus: document.getElementById('promptAtivoStatus'),
+  promptAtualizadoEm: document.getElementById('promptAtualizadoEm'),
 };
 
 // Ajusta rótulos do modal para Fluxo/Agente
@@ -46,14 +61,37 @@ function setStatus(text, type = 'info') {
   els.status.dataset.type = type;
 }
 
+function updateLineCount() {
+  const text = els.prompt?.value || '';
+  const lines = text.length ? text.split(/\r?\n/).length : 0;
+  if (els.promptLineCount) {
+    els.promptLineCount.textContent = `${lines} ${lines === 1 ? 'linha' : 'linhas'}`;
+  }
+}
+
 function openModal(el, open = true) {
   if (!el) return;
   if (open) {
     el.classList.remove('hidden');
     el.setAttribute('aria-hidden', 'false');
+    try { el.style.display = 'grid'; } catch {}
   } else {
     el.classList.add('hidden');
     el.setAttribute('aria-hidden', 'true');
+    try { el.style.display = 'none'; } catch {}
+  }
+}
+
+function updateAtivoIndicator(ativo) {
+  if (!els.promptAtivoStatus) return;
+  const el = els.promptAtivoStatus;
+  if (typeof ativo === 'boolean') {
+    el.textContent = ativo ? 'Ativo' : 'Inativo';
+    el.classList.toggle('active', ativo);
+    el.classList.toggle('inactive', !ativo);
+  } else {
+    el.textContent = '';
+    el.classList.remove('active', 'inactive');
   }
 }
 
@@ -65,7 +103,7 @@ async function copiarPrompt() {
   }
   try {
     await navigator.clipboard.writeText(text);
-    setStatus('Prompt copiado para a área de transferência.', 'ok');
+    setStatus('Conteúdo copiado (Markdown).', 'ok');
   } catch (e) {
     console.error(e);
     setStatus('Não foi possível copiar. Verifique permissões.', 'error');
@@ -78,17 +116,17 @@ function baixarPrompt() {
     setStatus('Nada para baixar. Digite seu prompt.', 'warn');
     return;
   }
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   const ts = new Date().toISOString().replaceAll(':', '-');
   a.href = url;
-  a.download = `prompt_${ts}.txt`;
+  a.download = `prompt_${ts}.md`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
-  setStatus('Arquivo gerado para download.', 'ok');
+  setStatus('Arquivo .md gerado para download.', 'ok');
 }
 
 function extractPrompt(payload) {
@@ -134,6 +172,15 @@ async function carregarPrompt() {
     const data = await res.json().catch(() => ({}));
     const prompt = extractPrompt(data);
     els.prompt.value = String(prompt || '');
+    updateLineCount();
+    try {
+      const ativoFlag = (typeof data?.prompt_ativo === 'boolean') ? data.prompt_ativo : (typeof data?.ativo === 'boolean' ? data.ativo : undefined);
+      if (typeof ativoFlag === 'boolean') {
+        if (els.chkAtivo) els.chkAtivo.checked = !!ativoFlag;
+        updateAtivoIndicator(!!ativoFlag);
+      }
+    } catch {}
+    try { const ts = data?.atualizado_em ?? data?.atualizadoEm; if (els.promptAtualizadoEm) { els.promptAtualizadoEn = els.promptAtualizadoEm; els.promptAtualizadoEm.textContent = formatAtualizadoEm(ts); } } catch {}
     setStatus('Prompt carregado.', 'ok');
   } catch (e) {
     console.error(e);
@@ -180,6 +227,35 @@ async function salvarPrompt() {
   }
 }
 
+async function salvarComoNovo() {
+  const fluxo = els.inputFluxo?.value?.trim() || '';
+  const agenteAtual = els.inputAgente?.value?.trim() || '';
+  const versaoAtual = Number(els.inputVersao?.value || '1') || 1;
+  const conteudo = els.prompt?.value?.trim() || '';
+  const ativo = !!els.chkAtivo?.checked;
+  if (!conteudo) { setStatus('Nada para salvar.', 'warn'); return; }
+  const novoAgente = window.prompt('Salvar como novo - nome do agente:', agenteAtual || '');
+  if (novoAgente == null || !novoAgente.trim()) { return; }
+  const novoVersaoStr = window.prompt('Salvar como novo - versão:', String(versaoAtual + 1));
+  const novoVersao = Number(novoVersaoStr || versaoAtual + 1) || (versaoAtual + 1);
+  setStatus('Salvando como novo…');
+  try {
+    const body = { fluxo, agente: novoAgente.trim(), versao: novoVersao, conteudo, ativo };
+    const res = await fetch(ENDPOINT_PROMPT_SALVAR, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (els.inputAgente) els.inputAgente.value = body.agente;
+    if (els.inputVersao) els.inputVersao.value = String(body.versao);
+    setStatus('Novo prompt salvo.', 'ok');
+  } catch (e) {
+    console.error(e);
+    setStatus('Erro ao salvar como novo.', 'error');
+  }
+}
+
 function buildAgentName(base, versao) {
   const slug = String(base || '')
     .normalize('NFD')
@@ -213,6 +289,103 @@ async function criarAgente(payload) {
   }
 }
 
+function renderAgenteResultados(list) {
+  if (!els.agenteResultados) return;
+  els.agenteResultados.innerHTML = '';
+  if (!Array.isArray(list) || !list.length) {
+    const div = document.createElement('div');
+    div.className = 'agent-empty';
+    div.textContent = 'Nenhum agente encontrado';
+    els.agenteResultados.appendChild(div);
+    return;
+  }
+  list.forEach((item) => {
+    const nome = item?.nome_final || item?.nome || item?.agente || '';
+    const ativo = !!(item?.ativo);
+    const fluxo = item?.fluxo || els.agenteFluxo?.value || '';
+    const versao = Number(item?.versao || 1) || 1;
+    const el = document.createElement('div');
+    el.className = 'agent-item';
+    el.tabIndex = 0;
+    el.dataset.nome = nome;
+    el.dataset.fluxo = fluxo;
+    el.dataset.versao = String(versao);
+    el.innerHTML = `<strong>${nome}</strong>
+      <span class="agent-badge ${ativo ? 'active' : 'inactive'}">${ativo ? 'Ativo' : 'Inativo'}</span>
+      <div class="agent-meta" style="margin-top:6px; font-size:12px; color: var(--muted);">fluxo: ${fluxo || '-'} · versão: v${versao}</div>
+      <div style="margin-top:8px; display:flex; gap:8px;">
+        <button class="btn btn-outline btn-sm" data-action="select">Selecionar</button>
+        <button class="btn btn-outline btn-sm" data-action="toggle">${ativo ? 'Desativar' : 'Ativar'}</button>
+      </div>`;
+    el.addEventListener('click', async (ev) => {
+      const target = ev.target;
+      if (!(target instanceof HTMLElement)) return;
+      const action = target.dataset.action;
+      if (action === 'select') {
+        try {
+          if (els.inputAgente) els.inputAgente.value = nome || '';
+          if (els.inputFluxo) els.inputFluxo.value = fluxo || '';
+          if (els.inputVersao) els.inputVersao.value = String(versao || 1);
+          if (els.chkAtivo) els.chkAtivo.checked = !!ativo;
+          updateAtivoIndicator(!!ativo);
+          await carregarPrompt();
+          openModal(els.modalAgente, false);
+          setStatus('Prompt carregado do agente selecionado.', 'ok');
+        } catch (e) {
+          console.error(e);
+          setStatus('Erro ao carregar agente selecionado.', 'error');
+        }
+      } else if (action === 'toggle') {
+        try {
+          const newAtivo = !ativo;
+          const body = { fluxo, agente: nome, versao, ativo: newAtivo };
+          const resp = await fetch(ENDPOINT_PROMPT_ATIVAR, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          setStatus(newAtivo ? 'Agente ativado.' : 'Agente desativado.', 'ok');
+          const badge = el.querySelector('.agent-badge');
+          if (badge) {
+            badge.textContent = newAtivo ? 'Ativo' : 'Inativo';
+            badge.classList.toggle('active', newAtivo);
+            badge.classList.toggle('inactive', !newAtivo);
+          }
+          if (target) target.textContent = newAtivo ? 'Desativar' : 'Ativar';
+          if (els.inputAgente?.value === nome && (els.inputFluxo?.value || '') === (fluxo || '')) {
+            if (els.chkAtivo) els.chkAtivo.checked = newAtivo;
+            updateAtivoIndicator(newAtivo);
+          }
+        } catch (e) {
+          console.error(e);
+          setStatus('Erro ao alterar status.', 'error');
+        }
+      }
+    });
+    els.agenteResultados.appendChild(el);
+  });
+}
+
+async function buscarAgentes() {
+  const fluxo = els.agenteFluxo?.value?.trim() || '';
+  const base = els.agenteBase?.value?.trim() || '';
+  const ativo_only = !!els.agenteAtivoOnly?.checked;
+  setStatus('Buscando agentes…');
+  try {
+    const body = { fluxo, base, ativo_only };
+    const res = await fetch(ENDPOINT_AGENTES_CARREGAR, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    let data; try { data = await res.json(); } catch { data = []; }
+    const items = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
+    renderAgenteResultados(items);
+    setStatus('Busca concluída.', 'ok');
+  } catch (e) {
+    console.error(e);
+    setStatus('Erro ao buscar agentes.', 'error');
+  }
+}
+
 // Eventos: copiar/baixar
 els.btnCopiar?.addEventListener('click', copiarPrompt);
 els.btnBaixar?.addEventListener('click', baixarPrompt);
@@ -221,9 +394,49 @@ els.btnDownloadCenter?.addEventListener('click', baixarPrompt);
 
 // Eventos: carregar prompt simples
 els.btnCarregarPrompt?.addEventListener('click', carregarPrompt);
+// Permitir Enter para carregar prompt a partir dos campos principais
+['inputFluxo','inputAgente','inputVersao'].forEach((id)=>{
+  const el = els[id];
+  el?.addEventListener('keydown', (ev)=>{
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      carregarPrompt();
+    }
+  });
+});
 
 // Evento: salvar prompt
 els.btnSalvarPrompt?.addEventListener('click', salvarPrompt);
+// Evento: salvar como novo
+els.btnSalvarComoNovo?.addEventListener('click', salvarComoNovo);
+
+// Modal buscar agentes
+els.btnBuscarPrompts?.addEventListener('click', () => openModal(els.modalAgente, true));
+els.fecharModalAgente?.addEventListener('click', () => openModal(els.modalAgente, false));
+els.modalAgente?.addEventListener('click', (e) => { if (e.target === els.modalAgente) openModal(els.modalAgente, false); });
+els.btnBuscarAgente?.addEventListener('click', buscarAgentes);
+// Permitir Enter para buscar dentro do modal de agentes
+['agenteFluxo','agenteBase'].forEach((id)=>{
+  const el = els[id];
+  el?.addEventListener('keydown', (ev)=>{
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      buscarAgentes();
+    }
+  });
+});
+// Oculta o botão Confirmar (seleção agora aplica imediatamente)
+try { if (els.btnConfirmarAgente) els.btnConfirmarAgente.style.display = 'none'; } catch {}
+
+// Contagem de linhas do prompt
+els.prompt?.addEventListener('input', updateLineCount);
+updateLineCount();
+// Evento: salvar como novo
+els.btnSalvarComoNovo?.addEventListener('click', salvarComoNovo);
+
+// Contagem de linhas do prompt
+els.prompt?.addEventListener('input', updateLineCount);
+updateLineCount();
 
 // Modal criar agente
 els.btnAbrirCriarAgente?.addEventListener('click', () => openModal(els.modalCriarAgente, true));
@@ -284,3 +497,13 @@ wirePrefs();
 
 // Opcional: se quiser auto-carregar quando já houver agente salvo, descomente:
 // if ((els.inputAgente?.value || '').trim()) carregarPrompt();
+
+
+function formatAtualizadoEm(ts) {
+  try {
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return '';
+    return 'Atualizado em ' + d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' });
+  } catch { return '' }
+}
+
